@@ -2942,6 +2942,7 @@ def _project_reclaim(ctx: Context) -> None:
     if not box._running(eng, name, ctx.env):
         print(f"  (dev box {name} not running — skipping its reclaim script {script})")
         return
+    _, checkout = box.checkout_view(eng, name, ctx.env, checkout)
     print(f"▶ running the project's reclaim script in {name} ({script})…")
     from . import guestcompose
 

@@ -1097,6 +1097,17 @@ warmup = [{ dir = "web", run = "pnpm install --frozen-lockfile" }]
   `<prefix>-devbox:latest`; `target` picks a multi-stage stage. The image needs an engine client and
   git; foldyard adds its own pieces (socket, CLI, proxy CA) at box-up.
 
+- **`workdir`** — where the checkout lives *inside* the box. `"host"` (default) keeps it at its path
+  on your computer, as before. `"image"` mounts it at the image's own `WORKDIR` — a devcontainer
+  Dockerfile's `WORKDIR /workspace` then means the project is at `/workspace` and a shell starts
+  there — falling back to the host path when the image declares no `WORKDIR` (or `/`). An absolute
+  path mounts it there instead. The path must exist in the image and must not cover or sit inside
+  one of foldyard's own mounts (the box HOME's volumes, `/opt/fy-tools`, the CA, the engine socket,
+  the caches); a bad one refuses the `box up` by name. Fixed when the box is created:
+  `fy box recreate`. A worktree box keeps the host layout for now (git's worktree metadata names
+  absolute paths), and a main box at an image `WORKDIR` does not mount sibling worktrees: each has
+  its own box. Env: `FOLDYARD_BOX_WORKDIR`.
+
 - **`packages`** — system packages for the box, baked into a cached image layer on top of `image`
   (tagged `<tag>-packages`). It is built once and reused, so a recreated box doesn't reinstall them
   through the egress wall, and it is rebuilt when the list changes, when the base image is rebuilt,

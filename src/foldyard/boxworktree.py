@@ -360,9 +360,23 @@ def _run_hook(main: Path, wt_dir: Path) -> None:
         marker.write_text(_marker_text())
 
 
+def _refuse_box_layout(verb: str) -> bool:
+    """Refuse an in-box worktree verb when the box's checkout is at the image's WORKDIR: the
+    worktrees root is not mounted in that box, and git's worktree metadata names absolute host
+    paths it cannot write for your computer. ``True`` when refused."""
+    if os.environ.get(config.BOX_LAYOUT_ENV) != config.BOX_LAYOUT_WORKDIR:
+        return False
+    _err(f"✗ fy worktree {verb}: this box keeps the checkout at the image's WORKDIR")
+    _err("  (`[box].workdir`), where the worktrees root is not mounted. Run it on your computer,")
+    _err('  or set `[box].workdir = "host"` and `fy box recreate`.')
+    return True
+
+
 def add(name: str, branch: str = "", base: str = "", box_up: bool = False) -> int:
     """``fy worktree add`` in a box: make worktree ``name``, or (one it made) mount its volumes
     again. ``box_up`` (``--box``) is your computer's to do, so it is refused."""
+    if _refuse_box_layout("add"):
+        return 1
     if box_up:
         _err("✗ --box: a box can't start another worktree's. Without it, this makes a worktree to")
         _err("  use from this box; with it, on the operator's computer, one with a box of its own:")
@@ -496,6 +510,8 @@ def remove(name: str, force: bool = False, discard: bool = False) -> int:
     """``fy worktree remove`` in a box, for one a box made (its checkout and its volumes) or a plain
     ``git worktree add`` one your computer never registered (its checkout). The branch stays.
     Uncommitted work refuses; ``force`` saves it first, ``discard`` doesn't look."""
+    if _refuse_box_layout("remove"):
+        return 1
     if worktree.refuse_name(name):
         return 1
     main = stack.main_repo()

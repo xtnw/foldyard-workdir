@@ -2702,6 +2702,35 @@ def _box_table() -> dict:
     return _table("box")
 
 
+# The box's repo root, as `fy box up` bakes it: `host` (the default, unchanged), `image` (the
+# image's own WORKDIR), or an absolute path. The env var is the escape hatch for a one-off run.
+BOX_LAYOUT_ENV = "FOLDYARD_BOX_LAYOUT"
+BOX_LAYOUT_WORKDIR = "workdir"
+
+
+def box_workdir() -> str:
+    """Where the checkout lives INSIDE the box: ``"host"`` (the default — its path on your
+    computer), ``"image"`` (the image's own ``WORKDIR`` when it declares one), or an absolute
+    path. ``FOLDYARD_BOX_WORKDIR`` wins over ``[box].workdir``.
+
+    ``"image"`` is what makes a devcontainer-style image work: its ``WORKDIR`` (``/workspace``,
+    say) is where the project is mounted and where a shell starts, instead of this checkout's
+    path on your computer. A path that is not ``host`` is refused on a worktree box for now —
+    git's worktree metadata names absolute paths, so those boxes keep the host layout."""
+    raw = os.environ.get("FOLDYARD_BOX_WORKDIR") or _box_table().get("workdir") or "host"
+    if not isinstance(raw, str) or not raw:
+        raise SystemExit("✗ [box].workdir must be 'host', 'image', or an absolute path")
+    if raw in ("host", "image"):
+        return raw
+    p = Path(raw)
+    if not p.is_absolute() or ".." in p.parts or str(p) == "/":
+        raise SystemExit(
+            f"✗ [box].workdir {raw!r} must be 'host', 'image', or an absolute path inside "
+            "the box (not '/' and no '..')"
+        )
+    return str(p)
+
+
 def box_image() -> dict:
     """The dev-box base image: ``{dockerfile, tag, context?, target?, build_args?}`` (PLAN
     §7.4). When the consumer declares ``[box].image`` with a ``dockerfile`` it's repo-root-

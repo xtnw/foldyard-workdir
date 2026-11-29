@@ -911,6 +911,9 @@ def code() -> int:
 
     checkout = env.get("FOLDYARD_CHECKOUT") or str(ctx.main)
     host_checkout = Path(checkout)
+    from . import box as box_mod  # lazy: box.py pulls keyless/machine/sandbox, not needed above
+
+    _, checkout = box_mod.checkout_view(engine, box, env, checkout)
     uri = _uri(box, checkout)
     udd = _user_data_dir(ctx.worktree)
     print(f"▶ box:    {box}")

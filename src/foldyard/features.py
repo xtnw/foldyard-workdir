@@ -183,6 +183,12 @@ KEYS: tuple[Key, ...] = (
     *_keys("box", "image", "sock_in_vm", "env", "bootstrap", "clean_docker_config"),
     *_keys("box", "git_index_split"),
     Key(
+        "box",
+        "workdir",
+        "0.17.0",
+        "the checkout at the image's WORKDIR (a devcontainer's /workspace) instead of your path",
+    ),
+    Key(
         "box", "shadow_volumes", pitch="in-tree dirs (node_modules, .venv) on volumes of their own"
     ),
     Key("box", "caches", pitch="package caches kept across box rebuilds"),

@@ -34,6 +34,7 @@ import getpass
 import hashlib
 import json
 import os
+import posixpath
 import re
 import select
 import shlex
@@ -863,32 +864,151 @@ def _image_probe_cmd(engine: str, img: str) -> list[str]:
         img,
         "sh",
         "-c",
-        'printf "%s %s\\nlc_all=%s\\n" "$HOME" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"'
-        ' "${LC_ALL:-}"; locale -a 2>/dev/null',
+        'printf "%s %s\\nlc_all=%s\\nworkdir=%s\\n" "$HOME" "${CLAUDE_CONFIG_DIR:-$HOME/.claude}"'
+        ' "${LC_ALL:-}" "$(pwd -P)"; locale -a 2>/dev/null',
     ]
 
 
-def _probe_image(engine: str, img: str, env: dict) -> tuple[str, str, list[str], str]:
+def _probe_image(engine: str, img: str, env: dict) -> tuple[str, str, list[str], str, str]:
     """Where the image puts HOME + where claude resolves its config (CLAUDE_CONFIG_DIR or
-    ~/.claude), the locales it can load (``locale -a``) and its own ``LC_ALL``. The image bakes
-    HOME=/home/vscode (its `vscode` user) and `--user 0` KEEPS that ENV, so even as root ~/.claude
-    is /home/vscode/.claude — mount THERE, not /root. The locale facts ride the same throwaway
-    container (no second start): ``_clock_env`` passes your time locale only when the image has
-    it and no LC_ALL of its own overrides it."""
+    ~/.claude), the locales it can load (``locale -a``), its own ``LC_ALL`` and its effective
+    ``WORKDIR`` (``pwd -P`` in it — the path exists and is a directory, or the probe fails). The
+    image bakes HOME=/home/vscode (its `vscode` user) and `--user 0` KEEPS that ENV, so even as
+    root ~/.claude is /home/vscode/.claude — mount THERE, not /root. The locale facts ride the
+    same throwaway container (no second start): ``_clock_env`` passes your time locale only when
+    the image has it and no LC_ALL of its own overrides it."""
     out = subprocess.run(_image_probe_cmd(engine, img), env=env, capture_output=True, text=True)
     return _parse_image_probe(out.stdout)
 
 
-def _parse_image_probe(stdout: str) -> tuple[str, str, list[str], str]:
-    """:func:`_probe_image`'s answer: HOME, the claude config dir, the locales, ``LC_ALL``."""
+def _parse_image_probe(stdout: str) -> tuple[str, str, list[str], str, str]:
+    """:func:`_probe_image`'s answer: HOME, the claude config dir, the locales, ``LC_ALL``,
+    the image's effective ``WORKDIR`` (``""`` when it declares none: ``pwd`` is ``/``)."""
     first, *rest = stdout.splitlines() or [""]
     parts = first.split()
     home = parts[0] if len(parts) >= 1 and parts[0] else "/home/vscode"
     claude = parts[1] if len(parts) >= 2 and parts[1] else f"{home}/.claude"
-    lc_all = ""
+    lc_all = workdir = ""
     if rest and rest[0].startswith("lc_all="):
         lc_all = rest.pop(0).removeprefix("lc_all=").strip()
-    return home, claude, [line.strip() for line in rest if line.strip()], lc_all
+    if rest and rest[0].startswith("workdir="):
+        workdir = rest.pop(0).removeprefix("workdir=").strip()
+    if workdir == "/":
+        workdir = ""
+    return home, claude, [line.strip() for line in rest if line.strip()], lc_all, workdir
+
+
+@dataclass(frozen=True)
+class BoxPaths:
+    """The checkout's two names: ``host`` on your computer, ``box`` inside the dev box. Equal for
+    the default layout; ``at`` translates a host path under the checkout into the box's view (a
+    path outside it has no box equivalent and is returned unchanged — callers only translate what
+    they mounted)."""
+
+    host: str
+    box: str
+
+    @property
+    def translated(self) -> bool:
+        return self.box != self.host
+
+    def at(self, host_path: str) -> str:
+        if not self.translated or host_path == self.host:
+            return self.box if host_path == self.host else host_path
+        prefix = self.host.rstrip("/") + "/"
+        if host_path.startswith(prefix):
+            return _box_join(self.box, host_path[len(prefix) :])
+        return host_path
+
+
+def _box_join(root: str, *rel: str) -> str:
+    """A POSIX path in the box: ``root`` with ``rel`` joined and ``.``/``..`` normalized. Box
+    paths are POSIX whatever the host (the dev box is Linux)."""
+    return posixpath.normpath(posixpath.join(root, *rel))
+
+
+# The image's own directories a box mount must never cover or sit inside: a checkout mounted over
+# /usr (or over the agent's home) would replace the toolchain the box is for. Exact members are
+# refused themselves; an ancestor of one is refused too.
+_BOX_SYSTEM_ROOTS = (
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib64",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/var",
+)
+
+
+def _refuse_box_root(root: str, *, box_home: str, claude_home: str) -> str | None:
+    """Why ``root`` is not a usable checkout mount in the box, or ``None`` when it is.
+
+    The checkout's bind replaces whatever the image had at that path, so a WORKDIR that is a
+    system root, or that covers/is inside one of foldyard's own mounts (home, tools, agent config,
+    caches, the CA, the socket), would silently break the box. The image's own ``WORKDIR`` was
+    proven to exist by the probe; an explicit ``[box].workdir`` is checked against the image too.
+    """
+    if not root.startswith("/") or root == "/" or ".." in root.split("/"):
+        return "it must be an absolute path inside the box (not '/' and no '..')"
+    system = set(_BOX_SYSTEM_ROOTS)
+    for s in system:
+        if root == s or s.startswith(root.rstrip("/") + "/"):
+            return f"it would cover the image's {s}"
+    dests = [f"{box_home}/.devbox", claude_home, f"{claude_home}/projects", "/opt/fy-tools"]
+    dests += ["/var/run/docker.sock", "/etc/dev-proxy-ca.pem", "/etc/dev-proxy-ca-combined.pem"]
+    dests += [boxmounts.TO_BOX_IN_BOX]
+    dests += [_box_join(box_home, c["path"].lstrip("/")) for c in config.box_caches()]
+    for d in dests:
+        if root == d or d.startswith(root.rstrip("/") + "/"):
+            return f"it would cover the box's {d}"
+        if root.startswith(d.rstrip("/") + "/"):
+            return f"it is inside the box's {d}"
+    return None
+
+
+def _image_has_dir(engine: str, img: str, env: dict, path: str) -> bool:
+    """Whether the image has directory ``path`` — an explicit ``[box].workdir`` must exist there;
+    the image's own WORKDIR was already proven by the probe (it ran ``pwd`` in it)."""
+    out = subprocess.run(
+        [engine, "run", "--rm", "-w", path, img, "sh", "-c", "true"],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return out.returncode == 0
+
+
+def _expected_box_root(
+    engine: str, img: str, env: dict, *, checkout: str, worktree: str, image_workdir: str
+) -> str:
+    """Where ``fy box up`` would put this checkout now: the host path for the default (and for a
+    worktree box, which keeps the host layout), else the configured absolute path or the image's
+    WORKDIR. ``image_workdir`` is the probe's answer (``""`` when the image declares none)."""
+    if worktree:
+        return checkout
+    spec = config.box_workdir()
+    if spec == "host":
+        return checkout
+    if spec == "image":
+        return image_workdir or checkout
+    return spec
+
+
+def checkout_view(engine: str, box: str, env: dict, host_checkout: str) -> tuple[str, str]:
+    """``(host checkout, the box's checkout)`` from the box's baked ``FOLDYARD_CHECKOUT``. Equal
+    for a box created before ``[box].workdir``; a box created at the image's WORKDIR answers with
+    that, which is what every host-side verb that enters the box must use."""
+    baked = _baked_env(engine, box, env, "FOLDYARD_CHECKOUT")
+    return host_checkout, baked or host_checkout
 
 
 def _clock_env(image_locales: list[str], image_lc_all: str = "") -> list[str]:
@@ -920,11 +1040,14 @@ def _create_env(
     image_locales: list[str],
     image_lc_all: str,
     gvisor: bool,
+    paths: BoxPaths | None = None,
 ) -> list[str]:
     """The core ``-e`` args `fy box up` creates the box with — the ONE derivation, which the
     already-up drift check (:func:`env_drift`) reads too, so the two cannot disagree. The plugins'
     share (proxy, CA, ``[[inject]]`` dummies, agents, gcp) is their ``box_args``, beside it.
-    ``env`` is the resolved stack env: the checkout, the env override, the port values."""
+    ``env`` is the resolved stack env: the checkout, the env override, the port values. ``paths``
+    is the box's view of the checkout when it is not the host path: the two baked paths below are
+    the box's, and the layout marker lets in-box verbs know worktree creation has no mount."""
     main = Path(env["MAIN_REPO"]) if env.get("MAIN_REPO") else stack.main_repo()
     env_args = [
         "-e",
@@ -940,11 +1063,16 @@ def _create_env(
     env_args += _clock_env(image_locales, image_lc_all)  # before [box].env, which may override it
     for key, value in config.box_env().items():
         env_args += ["-e", f"{key}={value.replace('~', box_home)}"]
+    checkout = env.get("FOLDYARD_CHECKOUT", "")
+    override = env.get("FOLDYARD_ENV_OVERRIDE", "")
+    if paths is not None and paths.translated:
+        checkout = paths.at(checkout)
+        override = paths.at(override)
     env_args += [
         "-e",
-        f"FOLDYARD_CHECKOUT={env.get('FOLDYARD_CHECKOUT', '')}",
+        f"FOLDYARD_CHECKOUT={checkout}",
         "-e",
-        f"FOLDYARD_ENV_OVERRIDE={env.get('FOLDYARD_ENV_OVERRIDE', '')}",
+        f"FOLDYARD_ENV_OVERRIDE={override}",
         "-e",
         f"WORKTREE={worktree}",
         "-e",
@@ -987,6 +1115,10 @@ def _create_env(
         # A create-time property (like the port band): baked so the already-up nag and the
         # in-box `fy verify` row can compare the wish with the box they actually have.
         env_args += ["-e", f"{sandbox.BAKED_ENV}=gvisor"]
+    if paths is not None and paths.translated:
+        # The layout, not a host path: in-box verbs that need the worktrees root refuse while
+        # it is set (they have it mounted only in the host layout).
+        env_args += ["-e", f"{config.BOX_LAYOUT_ENV}={config.BOX_LAYOUT_WORKDIR}"]
     env_args += [
         "-e",
         "IN_DEVBOX=1",
@@ -1026,6 +1158,8 @@ _DRIFT_IGNORED = frozenset(
         "WORKTREE",
         "PODMAN_PROJECT",
         "COMPOSE_PROJECT_NAME",
+        # The layout is create-time: `_warn_box_layout` names a box that predates it.
+        config.BOX_LAYOUT_ENV,
         # The operator's shell at create time (an env override file), not config.
         "FOLDYARD_ENV_OVERRIDE",
         # Your computer's home, for the in-box mount audit — a fact about the host, not config.
@@ -1280,6 +1414,31 @@ def env_drift(
 # a nested VM (WSL2) is slow to — but bounded: a wedged engine or a hanging `locale` in the image
 # costs the nag, never `fy box up` itself.
 _DRIFT_TIMEOUT_S = 30
+
+
+def _warn_box_layout(
+    engine: str, box: str, img: str, env: dict, *, checkout: str, worktree: str
+) -> None:
+    """Nag when a running box's checkout is not where `[box].workdir` would put it now. The
+    layout is create-time (the mount and the baked paths are), so an "already up" after adopting
+    ``workdir`` would otherwise leave the box at the old path for good."""
+    spec = config.box_workdir()
+    if spec == "host":
+        return
+    _, baked = checkout_view(engine, box, env, checkout)
+    expected = checkout
+    if not worktree:
+        if spec == "image":
+            image_workdir = _probe_image(engine, img, env)[4]
+            expected = image_workdir or checkout
+        else:
+            expected = spec
+    if baked != expected:
+        print(
+            f"⚠ dev box {box}'s checkout is at {baked}, not {expected} "
+            f"(`[box].workdir` = {spec!r}). The layout is fixed when a box is created: "
+            "`fy box recreate`."
+        )
 
 
 def _warn_env_drift(engine: str, box: str, ctx, quiet_plugins: Collection[str] = ()) -> None:
@@ -2297,14 +2456,22 @@ def _remount_worktrees() -> str:
 
 
 def _bootstrap_script(
-    checkout: str, here: str, env: dict, subst: dict[str, str] | None = None
+    checkout: str,
+    here: str,
+    env: dict,
+    subst: dict[str, str] | None = None,
+    *,
+    paths: BoxPaths | None = None,
 ) -> str:
     """The full one-time box bootstrap: base scaffolding + the monitored install steps (core
     foldyard + Claude, then each enabled plugin's, then the consumer's ``[[box.tools]]`` and
     free-form ``[box].bootstrap``), then a failure summary, then the in-box `fy doctor` as a
-    report. Each step is reported ✓/⏭/✗."""
+    report. Each step is reported ✓/⏭/✗. ``checkout`` is the box's view; ``paths`` translates the
+    host-staged wheel when the box's checkout is not the host path."""
     if subst is None:
         subst = _foldyard_install_subst(checkout, here)
+    if paths is not None and paths.translated and subst.get("fy_wheel"):
+        subst = {**subst, "fy_wheel": paths.at(subst["fy_wheel"])}
     steps: list[tuple[str, str, str]] = []
     if shim := _git_shim_step():  # first, so the rest of the bootstrap's git is already split
         steps.append(shim)
@@ -2568,8 +2735,11 @@ def _up(
                 "~/.codex volume or keyless seed). Recreate to add them: `fy box recreate`."
             )
         _warn_env_drift(engine, box, ctx, quiet)  # every other create-time name
-        _warn_mask_gaps(engine, box, ctx)  # and its mounts: shadows + other checkouts' masks
-        _remount_box_made(engine, box, env, checkout, main)
+        host_checkout, box_checkout = checkout_view(engine, box, env, checkout)
+        _warn_box_layout(engine, box, img, env, checkout=checkout, worktree=worktree)
+        if box_checkout == host_checkout:  # a translated box mounts no other checkouts to mask
+            _warn_mask_gaps(engine, box, ctx)  # and its mounts: shadows + other checkouts' masks
+        _remount_box_made(engine, box, env, box_checkout, main)
         _warn_predates_box_dirs(engine, box, env)
         _warn_stale_foldyard(engine, box, env)
         if not ensure_harden(engine, box, env):  # a box from before the hygiene gets it here
@@ -2577,7 +2747,7 @@ def _up(
                 "⚠ couldn't (re)apply the in-box editor-attach hygiene (bash in the box failed) — "
                 "`fy verify` in the box says what is exposed; `fy box recreate` rebuilds it."
             )
-        if why := ensure_git_hooks(engine, box, env, checkout):  # [box].git_hooks, re-applied
+        if why := ensure_git_hooks(engine, box, env, box_checkout):  # [box].git_hooks, re-applied
             print(f"⚠ git hooks: {why}")
         print(f"✓ dev box {box} already up. Attach: {_attach_hint(worktree)}")
         return 0
@@ -2589,6 +2759,39 @@ def _up(
         rc, img = _prepare_image(engine, img, main, expected_fingerprint, env)
         if rc != 0:
             return rc
+
+    box_home, claude_in_box, image_locales, image_lc_all, image_workdir = _probe_image(
+        engine, img, env
+    )
+    # Where this checkout lives IN the box. The default is its path on your computer; with
+    # `[box].workdir` it is the image's own WORKDIR (or an explicit path). A worktree box keeps
+    # the host layout for now: git's worktree metadata names absolute host paths, so moving its
+    # checkout would leave git unable to find the main repo's git dir.
+    spec = config.box_workdir()
+    box_root = _expected_box_root(
+        engine, img, env, checkout=checkout, worktree=worktree, image_workdir=image_workdir
+    )
+    paths = BoxPaths(checkout, box_root)
+    if spec != "host" and worktree:
+        print(
+            f"  (worktree box: keeping the checkout at {checkout} — a worktree's git metadata "
+            "names absolute paths; `[box].workdir` applies to the main checkout)"
+        )
+    if paths.translated:
+        why = _refuse_box_root(box_root, box_home=box_home, claude_home=claude_in_box)
+        if (
+            why is None
+            and spec not in ("image", "host")
+            and not _image_has_dir(engine, img, env, box_root)
+        ):
+            why = "the image has no such directory"
+        if why is not None:
+            _err(
+                f"✗ [box].workdir {box_root}: {why}. The box was not started; "
+                "pick another path (or leave it at the default, 'host')."
+            )
+            return 1
+        print(f"  checkout → {box_root} (the box's view of {checkout})")
 
     # Where the agents' transcripts bind out to on your computer: the checkout's own slot in the
     # from-box (ADR-0033) where the VM shares one — out of the checkout, so `git clean` and grep
@@ -2606,7 +2809,6 @@ def _up(
         except ValueError:
             from_box = False
     transcripts_dir = os.environ.get("DEVBOX_TRANSCRIPTS") or claude_out
-    box_home, claude_in_box, image_locales, image_lc_all = _probe_image(engine, img, env)
     # Resolved HOME paths the agent/editor plugins' box_args need (they only get `env`): the box
     # HOME, where Claude resolves ~/.claude, and the host-side transcripts dir to bind in.
     env["FY_BOX_HOME"] = box_home
@@ -2619,12 +2821,18 @@ def _up(
     # can run the consumer's init script in here instead of on the host. Cross-worktree reach is
     # within the existing trust tier (ADR-0004: worktrees are your own code at equal trust); posture
     # state stays host-side, so no box gains another worktree's credentials.
-    mounts = ["-v", f"{main}:{main}"]
     wt_root = config.worktrees_root(main)
-    if wt_root.is_dir() and not str(wt_root).startswith(f"{main}/"):
-        mounts += ["-v", f"{wt_root}:{wt_root}"]
-    if checkout != str(main) and not str(checkout).startswith(f"{wt_root}/"):
-        mounts += ["-v", f"{checkout}:{checkout}"]
+    mounts = ["-v", f"{main}:{paths.at(str(main))}"]
+    if not paths.translated:
+        if wt_root.is_dir() and not str(wt_root).startswith(f"{main}/"):
+            mounts += ["-v", f"{wt_root}:{wt_root}"]
+        if checkout != str(main) and not str(checkout).startswith(f"{wt_root}/"):
+            mounts += ["-v", f"{checkout}:{checkout}"]
+    elif wt_root.is_dir() and crossmask.registered(main):
+        print(
+            "  sibling worktrees are not visible in this box while it runs at the image's "
+            "WORKDIR (each has its own box)"
+        )
     # The to-box (ADR-0033), read-only: what your computer publishes for every box of the project.
     # The `:ro` is defence in depth — the VM's own mount is read-only on the host's side.
     box_dirs: list[str] = []
@@ -2638,13 +2846,17 @@ def _up(
     # workaround): the volume masks the host bind mount at that subpath.
     shadow_args = []
     for d in config.box_shadow_volumes():
-        shadow_args += ["-v", f"{shadow_volume(box, d)}:{checkout}/{d}"]
+        shadow_args += ["-v", f"{shadow_volume(box, d)}:{paths.at(f'{checkout}/{d}')}"]
     # …and every OTHER checkout this box binds gets those dirs masked read-only (crossmask): an
     # install there from this box would otherwise land on your computer's disk, shared with your
-    # own tools. The worktrees come from the host's registry, never a listing of the mount.
-    masks, unmaskable = crossmask.targets(
-        checkout, main, wt_root, crossmask.registered(main), config.box_shadow_volumes()
-    )
+    # own tools. The worktrees come from the host's registry, never a listing of the mount. A
+    # translated box binds none of them, so there is nothing to mask.
+    if paths.translated:
+        masks, unmaskable = [], []
+    else:
+        masks, unmaskable = crossmask.targets(
+            checkout, main, wt_root, crossmask.registered(main), config.box_shadow_volumes()
+        )
 
     # Stage the proxy CA under the checkout (VM-visible) before box_args mounts it — the machine
     # mounts ONLY repo + worktrees, so a CA under ~/.mitmproxy can't be bind-mounted. AMBIENT and
@@ -2695,6 +2907,7 @@ def _up(
         image_locales=image_locales,
         image_lc_all=image_lc_all,
         gvisor=gvisor,
+        paths=paths,
     )
 
     # Who creates `{project}_default` before the box attaches? Stack-less project → nobody
@@ -2800,7 +3013,7 @@ def _up(
         *mask_args,
         *plugin_args,
         "-w",
-        checkout,
+        paths.box,
         *agent_vols,
         *env_args,
         *box_dirs,
@@ -2846,13 +3059,20 @@ def _up(
     # wheel from an editable host install; else a PyPI version pin) so `fy` works even in a repo
     # that doesn't vendor foldyard (e.g. homelab) — never assumes an editable checkout on the mount.
     guestcompose.stream_here(
-        [engine, "exec", box, "bash", "-lc", _bootstrap_script(checkout, here, env, fy_subst)],
+        [
+            engine,
+            "exec",
+            box,
+            "bash",
+            "-lc",
+            _bootstrap_script(paths.box, here, env, fy_subst, paths=paths),
+        ],
         env,
     )
     if not os.environ.get("DEVBOX_SKIP_DEPS") and config.box_warmup():
         print("▶ warming deps in background (log: /tmp/devbox-deps.log inside the box)…")
         subprocess.run(
-            [engine, "exec", "-d", box, "bash", "-lc", _warmup_script(checkout)], env=env
+            [engine, "exec", "-d", box, "bash", "-lc", _warmup_script(paths.box)], env=env
         )
 
     print("✓ up. Attach a session (repeatable for multiple sessions):")
@@ -3047,8 +3267,8 @@ def _agents_may_stop(engine: str, box: str, env: dict, args: list[str]) -> bool:
 
 
 def _exec(engine: str, box: str, ctx, env: dict, args: list[str]) -> int:
-    """Run a command NON-interactively in the running dev box, at the caller's cwd (the repo is
-    bind-mounted at the same path in the box, so platform/ on the host is platform/ in the box).
+    """Run a command NON-interactively in the running dev box, at the caller's cwd — or at the
+    box's own view of it when the box's checkout is not at its host path (``[box].workdir``).
     The primitive behind git hooks dispatching into the box: `foldyard box exec '<shell-cmd>'`.
 
     `--skip-if-down` makes a stopped box a clean no-op (exit 0 + note) instead of an error — for
@@ -3068,6 +3288,16 @@ def _exec(engine: str, box: str, ctx, env: dict, args: list[str]) -> int:
             return 0
         _err(f"dev box {box} not running — {_start_it(ctx.worktree)}")
         return 1
+    host_checkout = ctx.env.get("FOLDYARD_CHECKOUT") or str(ctx.main)
+    _, box_checkout = checkout_view(engine, box, env, host_checkout)
+    cwd = os.getcwd()
+    if box_checkout != host_checkout:
+        prefix = host_checkout.rstrip("/") + "/"
+        workdir = (
+            _box_join(box_checkout, cwd[len(prefix) :]) if cwd.startswith(prefix) else box_checkout
+        )
+    else:
+        workdir = cwd
     # Login shell so PATH (pnpm/node/uv) matches an attached `fy box shell`. Relayed: the git hooks
     # run this during a `git commit` on your computer, and what a hook prints is the box's. Only
     # what goes to your terminal is cleaned: a file or a pipe gets the bytes as they are, since that
@@ -3075,7 +3305,7 @@ def _exec(engine: str, box: str, ctx, env: dict, args: list[str]) -> int:
     # its stdin was never yours, and with no `-t` its output was already a pipe in the box. Its exit
     # code is the hook's, so a failing one still blocks the commit.
     return guestcompose.stream_here(
-        [engine, "exec", "-w", os.getcwd(), box, "bash", "-lc", script],
+        [engine, "exec", "-w", workdir, box, "bash", "-lc", script],
         env,
         clean_only_terminals=True,
     )

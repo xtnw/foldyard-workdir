@@ -116,10 +116,13 @@ then point `foldyard.toml` at it:
 ```toml
 [box]
 image = { dockerfile = "box.Dockerfile", tag = "<prefix>-box:latest" }
+workdir = "image"   # the checkout at the Dockerfile's WORKDIR (e.g. /workspace)
 ```
 
-(Use your project's `prefix` from `[project]`.) Leave `uv sync` / `npm install` to `[box].warmup`,
-not the image — they track the lockfiles on the mount.
+(Use your project's `prefix` from `[project]`.) `WORKDIR` in the Dockerfile is where the checkout
+appears in the box; with `workdir = "image"` the project lives there (and a shell starts there),
+without it at its path on your computer. Leave `uv sync` / `npm install` to `[box].warmup`, not the
+image — they track the lockfiles on the mount.
 
 **c) The egress allowlist** → a scaffolded project starts in a *learn window* (`fy init` seeds
 `[proxy] enforce = "learn"`): for the first hour nothing is refused, every host that *would* be is

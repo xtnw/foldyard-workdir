@@ -86,6 +86,12 @@ tree edit is inert until adopted. Two rules follow when you touch this area:
   register the built-ins as entry points (double-load → duplicate-axis error). When adding a plugin
   hook, thread it through the `Registry` — never let `devmode`/`verify`/`tui` name a specific
   credential mechanism again.
+- **The box's checkout view is one derivation.** `[box].workdir` may put the checkout at the image's
+  `WORKDIR`, so every box-side path (`-v` destination, `-w`, shadow volumes, `FOLDYARD_CHECKOUT`,
+  bootstrap/warmup/doctor/git-hooks, `fy box exec`, agents, VS Code) comes from `box.BoxPaths`;
+  host-side work keeps the host path, and a running box is read through its baked
+  `FOLDYARD_CHECKOUT` ([ADR-0038](../adrs/0038-the-box-checkout-at-the-images-workdir.md)). The
+  default is the host path, and worktree boxes keep it.
 - **Box creation (`fy box up`/`build`) can't run in-box** — it would recreate the running box.
   `box.py` is golden-tested for command shape; exercise real `up`/`build` on a host or the nested
   rig.

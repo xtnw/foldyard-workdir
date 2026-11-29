@@ -516,6 +516,7 @@ def render(opts: InitOptions) -> str:
         "# and re-downloads every time.",
         "# [box]",
         f'# image = {{ dockerfile = "box.Dockerfile", tag = "{prefix}-box:latest" }}',
+        '# workdir = "image"   # the checkout at the Dockerfile\'s WORKDIR (e.g. /workspace)',
         '# shadow_volumes = [".venv"]   # or ["web/node_modules", "rust/target"] — checkout-relative',
         '# warmup = [{ dir = ".", run = "uv sync --frozen" }]',
         '# env = { UV_LINK_MODE = "copy" }   # pnpm: npm_config_package_import_method = "copy"',

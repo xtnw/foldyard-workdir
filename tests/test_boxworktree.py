@@ -782,3 +782,13 @@ def test_only_foldyards_own_git_is_let_past_the_shim_not_the_repos_hook(world, m
     boxworktree._git(world["main"], "worktree", "add", "x", "hook")  # a branch may be named that
     boxworktree._git(world["main"], "hook", "run", "post-checkout")
     assert seen == [("worktree", "1"), ("hook", None)]
+
+
+def test_a_workdir_box_refuses_worktree_verbs(monkeypatch, capsys):
+    # The box at the image's WORKDIR mounts no worktrees root: a worktree made here would be lost,
+    # and git would write absolute host paths into the shared metadata. Refused by name.
+    monkeypatch.setenv(config.BOX_LAYOUT_ENV, config.BOX_LAYOUT_WORKDIR)
+    assert boxworktree.add("feat") == 1
+    assert boxworktree.remove("feat") == 1
+    err = capsys.readouterr().err
+    assert "image's WORKDIR" in err

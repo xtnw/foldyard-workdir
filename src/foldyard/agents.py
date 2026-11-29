@@ -990,6 +990,7 @@ def _start_target() -> tuple[Box | None, str]:
         _err(f"✗ dev box {name} not running — {box._start_it(ctx.worktree)}")
         return None, ""
     checkout = ctx.env.get("FOLDYARD_CHECKOUT") or str(config.repo_root())
+    _, checkout = box.checkout_view(engine, name, ctx.env, checkout)
     return Box(name, wt, engine, ctx.env), checkout
 
 

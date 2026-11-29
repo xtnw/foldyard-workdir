@@ -157,6 +157,7 @@ def fake(tmp_path, monkeypatch, guest_here):
         "oci_runtime": "crun",  # what `inspect {{.OCIRuntime}}` reports after create
         "image_locales": [],  # what `locale -a` lists in the image (the create-time probe)
         "image_lc_all": "",  # the image's own LC_ALL, as the same probe reads it
+        "image_workdir": "",  # the image's own WORKDIR, as the same probe reads it
         # The [box].packages layer: the base image's ID + USER, the layer's own fingerprint
         # label (None → no layer image), and the Dockerfile each build was handed.
         "image_id": "sha256:base",
@@ -236,7 +237,8 @@ def fake(tmp_path, monkeypatch, guest_here):
                 return _Proc(state["image_probe_rc"], "", "probe failed")
             listed = "".join(f"\n{name}" for name in state["image_locales"])
             lc_all = f"\nlc_all={state['image_lc_all']}"
-            return _Proc(0, "/home/vscode /home/vscode/.claude" + lc_all + listed)
+            workdir = f"\nworkdir={state['image_workdir']}" if state["image_workdir"] else ""
+            return _Proc(0, "/home/vscode /home/vscode/.claude" + lc_all + workdir + listed)
         if cmd[1] == "exec" and cmd[-1] == "foldyard --version":
             v = state["box_foldyard"]
             v = foldyard.__version__ if v is None else v
@@ -4500,3 +4502,80 @@ def test_a_failed_notes_reason_reaches_you_inert(tmp_path, monkeypatch, capsys):
     assert box._ensure_note("podman", "img", {}, tmp_path, tmp_path) is True
     out = capsys.readouterr().out
     assert "couldn't write the note" in out and "denied" in out and "\x1b" not in out
+
+
+# ── [box].workdir ──────────────────────────────────────────────────────────────────────
+
+
+def test_up_at_the_images_workdir(fake, monkeypatch):
+    monkeypatch.setattr(config, "box_workdir", lambda: "image")
+    fake["state"]["image_workdir"] = "/workspace"
+    main = str(fake["main"])
+    assert box.main("up") == 0
+    run = _find(fake["calls"], has=["run", "-d", "sleep"])[0]
+    assert run[run.index("-w") + 1] == "/workspace"
+    # The checkout is mounted AT the image's WORKDIR; its host path is no longer a destination.
+    assert [a.split(":", 1)[1] for a in run if a.startswith(f"{main}:")] == ["/workspace"]
+    assert any(a.endswith(":/workspace/data/.venv") for a in run)  # the shadow volume moved too
+    env = [run[i + 1] for i, t in enumerate(run) if t == "-e"]
+    assert "FOLDYARD_CHECKOUT=/workspace" in env
+    assert "FOLDYARD_ENV_OVERRIDE=/workspace/sim.env" in env
+    assert "FOLDYARD_BOX_LAYOUT=workdir" in env
+    # Nothing foldyard runs in the box names the host checkout any more.
+    boot = next(c for c in fake["calls"] if c[:2] == ["podman", "exec"] and "foldyard CLI" in c[-1])
+    assert main not in boot[-1]
+    assert "/workspace" in boot[-1]
+    warm = next(c for c in fake["calls"] if c[:3] == ["podman", "exec", "-d"])
+    assert main not in warm[-1] and "/workspace/platform" in warm[-1]
+
+
+def test_up_at_an_explicit_workdir(fake, monkeypatch):
+    monkeypatch.setattr(config, "box_workdir", lambda: "/srv/project")
+    assert box.main("up") == 0
+    run = _find(fake["calls"], has=["run", "-d", "sleep"])[0]
+    assert run[run.index("-w") + 1] == "/srv/project"
+    assert "FOLDYARD_CHECKOUT=/srv/project" in run
+
+
+def test_a_workdir_covering_a_box_mount_is_refused(fake, monkeypatch, capsys):
+    monkeypatch.setattr(config, "box_workdir", lambda: "/home/vscode/.claude")
+    assert box.main("up") == 1
+    err = capsys.readouterr().err
+    assert "[box].workdir" in err and "would cover the box's /home/vscode/.claude" in err
+
+
+def test_a_system_root_workdir_is_refused(fake, monkeypatch, capsys):
+    monkeypatch.setattr(config, "box_workdir", lambda: "/usr")
+    assert box.main("up") == 1
+    assert "would cover the image's /usr" in capsys.readouterr().err
+
+
+def test_a_relative_workdir_is_refused_at_config(monkeypatch):
+    monkeypatch.setenv("FOLDYARD_BOX_WORKDIR", "relative/path")
+    with pytest.raises(SystemExit, match="absolute"):
+        config.box_workdir()
+
+
+def test_the_probe_reads_the_images_workdir():
+    home, claude, locales, lc_all, workdir = box._parse_image_probe(
+        "/home/vscode /home/vscode/.claude\nlc_all=C\nworkdir=/workspace\nC\nPOSIX\n"
+    )
+    assert (home, claude, lc_all, workdir) == (
+        "/home/vscode",
+        "/home/vscode/.claude",
+        "C",
+        "/workspace",
+    )
+    assert locales == ["C", "POSIX"]
+
+
+def test_a_workdir_of_slash_is_no_workdir():
+    assert box._parse_image_probe("/root /root/.claude\nlc_all=\nworkdir=/\n")[4] == ""
+
+
+def test_exec_uses_the_boxes_checkout(fake):
+    fake["state"]["running"] = True
+    fake["state"]["baked_env"] = {"FOLDYARD_CHECKOUT": "/workspace"}
+    assert box.main("exec", ["pnpm lint"]) == 0
+    ex = _find(fake["calls"], has=["exec", "-w", "tangible-podman-devbox", "bash", "-lc"])[0]
+    assert ex[ex.index("-w") + 1] == "/workspace"
