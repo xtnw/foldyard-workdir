@@ -459,6 +459,42 @@ async def test_a_build_path_grant_lets_the_build_read_under_it_decrypted(buildin
     assert not await _judged(inj, _inside(method="PUT"))  # a read only, as for the box
 
 
+async def test_a_build_path_grant_on_cleartext_keeps_its_dial(building):
+    # apt reaches the archive over http, with the build's own secret on a forward-proxy request
+    # (no CONNECT). The request hook lets the read through; the dial that follows must keep the
+    # build's grant. Judged as the box's there, the dial was refused before any socket and the
+    # client got mitmproxy's own 502 — with no refusal row the build gate could act on (seen
+    # live: archive.ubuntu.com, 2026-11-29).
+    inj, allow, log = building
+    _write_build_allow(allow, [GRANT])
+    read = t._build(_Flow(GCS, method="GET", path=ZIP, port=80, scheme="http"))
+    read.response = None
+    assert await _judged(inj, read)
+    assert _dial(inj, GCS, port=80) is None
+    assert not [row for row in _rows(log) if row.get("blocked")]
+
+
+def test_a_builds_refused_dial_names_the_build(building):
+    # A dial the wall refuses after the connection's CONNECT row is no longer owed (a request
+    # inside it was already refused and logged) used to be written with neither method nor
+    # `build`: the client saw mitmproxy's 502 and the build gate saw nothing to offer. The row is
+    # the build's, so the gate can offer it.
+    inj, allow, log = building
+    _write_build_allow(allow, [GRANT])
+    connect = _build_connect(inj)
+    assert _answered(inj, connect)  # its CONNECT row is owed, so a refused dial is silent …
+    inj._answered.clear()  # … until a refusal inside logged one (`_owe_nothing`)
+    assert _dial(inj, GCS, client_id="build-1") is not None
+    row = _rows(log)[-1]
+    assert row["blocked"] and row["build"] is True and row["method"] == ""
+
+    from datetime import UTC, datetime, timedelta
+
+    refusals = allowlist.build_refusals(_rows(log), datetime.now(UTC) - timedelta(minutes=1))
+    assert [e["host"] for e in refusals] == [GCS]
+    assert refusals[0]["whole"] and refusals[0]["pathless"]
+
+
 async def test_a_build_path_grant_is_nothing_to_the_box(building):
     inj, allow, _log = building
     _write_build_allow(allow, [GRANT])

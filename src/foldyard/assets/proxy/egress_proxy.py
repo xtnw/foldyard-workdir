@@ -2452,7 +2452,9 @@ class Injector:
         if client_id in self._answered:
             return
         key = host if port == _HTTPS_PORT else f"{host}:{port}"
-        self._log_blocked(key, client_id=client_id)
+        # `build`: a dial this build's request earned is still the build's, so its row is what the
+        # build gate reads (and offers the host for) rather than a refusal nobody can act on.
+        self._log_blocked(key, build=build, client_id=client_id)
         ctx.log.info(f"egress_proxy: refused a connection to {key} (not granted)")
 
     def _local_granted(
@@ -3068,6 +3070,14 @@ class Injector:
             client_id = _client_id(flow)
             if client_id is not None and host:
                 self._path_dials.add((client_id, host))  # a cleartext request: its dial follows
+                if build:
+                    # The dial is judged afresh in `server_connect`, which learns a build only
+                    # from `_build_clients` (a CONNECT's secret) or this set. A cleartext build
+                    # request has no CONNECT: unmarked, its dial was judged as the box's, the
+                    # build's path grant dropped there, and the client got a 502 before any
+                    # socket — an apt fetch, indistinguishable from a dead upstream, and a
+                    # refusal row the build gate couldn't read (2026-11-29).
+                    self._build_requesters.add(client_id)
         vouch = self._vouch_for(flow.request)
         if vouch is not None:
             # Looked up whatever else allows the request: a link of a chain may be granted on its
