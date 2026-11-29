@@ -141,7 +141,7 @@ consumer they run against.
 | CLI, config | `cli` · `config` · `configpin` (the adopted config) · `privatecfg` · `exposure` · `experimental` · `features` · `projects` |
 | Stack | `stack` · `buildlog` · `guestcompose` · `registrylogins` · `confighash` · `reconcile` · `state_view` |
 | Posture | `devmode` · `verify` · `preflight` · `allowlist` · `keyless` · `credscope` · `plugins/` |
-| VM | `machine` · `machine_backend` · `basevm` · `upgrade` · `guestfiles` · `boxmounts` · `hostwall` · `sandbox` · `guestlog` · `prereq` |
+| VM | `machine` · `machine_backend` · `basevm` · `upgrade` · `guestfiles` · `boxmounts` · `vmpaths` · `hostwall` · `sandbox` · `guestlog` · `prereq` |
 | Box | `box` · `boximage` · `crossmask` · `crossinject` · `agents` · `boxpackages` · `paste` · `hostclock` · `hostgit` |
 | Host daemons | `supervisor` · `selfspawn` · `forwarder` · `attribution` |
 | Guest monitor | `monitor` · `monitorlog` · `monitorstore` · `monitorevidence` · `monitorhooks` · `monitorsink` |

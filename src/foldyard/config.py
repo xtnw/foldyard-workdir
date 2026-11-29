@@ -1086,10 +1086,19 @@ def _read_records() -> tuple:
         entries = sorted(os.listdir(pins))
     except OSError:
         entries = []
+    # The registry's files, not just its directory: rewriting a project's file (a second worktree)
+    # can leave the directory's mtime unchanged on a coarse filesystem, keeping a stale placement.
+    try:
+        registry_files = tuple(
+            (entry, _stamp(registry / entry)) for entry in sorted(os.listdir(registry))
+        )
+    except OSError:
+        registry_files = ()
     signature = (
         str(pins),
         _stamp(pins),
         _stamp(registry),
+        registry_files,
         tuple((e, _stamp(pins / e / configpin.ADOPTED_MARKER)) for e in entries),
     )
     cached = _RECORDS[0] if _RECORDS else None  # read once: clear_caches may empty it meanwhile

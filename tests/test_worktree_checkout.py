@@ -34,13 +34,20 @@ def _oid(repo: Path, ref: str) -> str:
     return _git(repo, "rev-parse", "--verify", f"{ref}^{{commit}}").stdout.strip()
 
 
+def _git_has_config_hooks() -> bool:
+    """Does this git read ``[hook "<name>"]`` from config (git 2.54+)? ``git hook list`` came with
+    them; an older git doesn't know the subcommand."""
+    probe = _real_run(["git", "hook", "list", "-h"], capture_output=True, text=True)
+    return "usage: git hook list" in probe.stdout + probe.stderr
+
+
 @pytest.fixture
 def filtered_repo(tmp_path):
     """A real main repo whose shared ``.git`` names every kind of command a checkout can run:
     smudge/clean drivers from ``.git/config``, one only reachable through an ``includeIf`` that a
     child git in the new worktree meets (``gitdir:…/worktrees/…``), a ``process`` driver, an
-    attribute only ``.git/info/attributes`` applies, an ``onbranch:``-included config hook, the
-    hooks directory and ``core.fsmonitor``. Every one appends to ``marker``."""
+    attribute only ``.git/info/attributes`` applies, an ``onbranch:``-included config hook (git
+    2.54+), the hooks directory and ``core.fsmonitor``. Every one appends to ``marker``."""
     main, marker = tmp_path / "main", tmp_path / "marker"
     _real_run(["git", "init", "-q", "-b", "main", str(main)], check=True)
     _git(main, "config", "user.email", "t@example.com")
@@ -88,7 +95,10 @@ def test_the_rig_does_run_code_under_a_plain_git_worktree_add(filtered_repo, tmp
     ran = marker.read_text().split()
     for what in ("smudge-x", "smudge-other", "smudge-inc", "smudge-info", "process"):
         assert what in ran
-    assert "hook-onbranch" in ran
+    # `[hook "<name>"]` config hooks arrived in git 2.54; on an older git the include itself
+    # still fires for the filters above, but there is no config hook to run.
+    if _git_has_config_hooks():
+        assert "hook-onbranch" in ran
 
 
 # The three argv shapes `add` builds: a new branch (off the default), an existing local branch, and
