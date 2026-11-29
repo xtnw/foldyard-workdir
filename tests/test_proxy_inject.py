@@ -16,6 +16,7 @@ import asyncio
 import importlib.util
 import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -213,8 +214,18 @@ def _last_log(log: Path) -> dict:
     return json.loads(log.read_text().splitlines()[-1])
 
 
+_ALLOW_MTIME_NS = 0
+
+
 def _write_allow(path: Path, allow: list[str], default_deny: bool = True) -> None:
+    global _ALLOW_MTIME_NS
     path.write_text(json.dumps({"default_deny": default_deny, "allow": allow}) + "\n")
+    # A grant, then its revoke, land in one filesystem tick here. The addon re-reads the file on
+    # an mtime change, so an equal mtime would make the second write a no-op — the host's own
+    # writes are seconds apart, so give every write a strictly later stamp instead of having a
+    # test prove nothing.
+    _ALLOW_MTIME_NS = max(_ALLOW_MTIME_NS + 1_000_000, time.time_ns())
+    os.utime(path, ns=(_ALLOW_MTIME_NS, _ALLOW_MTIME_NS))
 
 
 def _dial(inj, host: str, port: int = 443, client_id: str = "client-1") -> str | None:
