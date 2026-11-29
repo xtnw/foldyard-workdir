@@ -175,10 +175,15 @@ def remove_slot(worktree: str) -> str | None:
 
 
 def vm_paths() -> tuple[str, str]:
-    """``(from-box, to-box)`` as VM paths (== host paths), ``""`` for one that isn't mounted.
+    """``(from-box, to-box)`` as VM paths, ``""`` for one that isn't mounted.
     In the box: what `fy box up` baked (:data:`ENV_FROM_BOX`, :data:`ENV_TO_BOX`). On your computer:
     both roots — `verify` exempts them by exact mountpoint and looks for the
-    to-box in the VM's own mount table, so a pair with no to-box costs nothing."""
+    to-box in the VM's own mount table, so a pair with no to-box costs nothing. Under
+    ``[machine].concealed`` the VM paths are the fixed ones, not your computer's."""
     if config.in_box():
         return os.environ.get(ENV_FROM_BOX, ""), os.environ.get(ENV_TO_BOX, "")
+    from . import vmpaths
+
+    if vmpaths.wanted():
+        return vmpaths.FROM_BOX, vmpaths.TO_BOX
     return str(from_box_dir()), str(to_box_dir())

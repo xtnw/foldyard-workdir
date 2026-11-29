@@ -54,7 +54,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import IO, Any
 
-from . import config
+from . import boxmounts, config, vmpaths
 
 # Lima's Fedora guest has it — crossinject's too.
 PYTHON = "/usr/bin/python3"
@@ -204,6 +204,14 @@ def bootstrap(request: dict) -> bytes:
 
 
 def request(op: str, argv: list[str], env: dict[str, str], cwd: str) -> dict:
+    if vmpaths.wanted():
+        view = vmpaths.View(
+            env.get("MAIN_REPO", ""),
+            env.get("WORKTREES_ROOT", ""),
+            from_box=str(boxmounts.from_box_dir()),
+            to_box=str(boxmounts.to_box_dir()),
+        )
+        argv, env, cwd = view.argv(argv), view.env(env), view.at(cwd)
     return {
         "op": op,
         "argv": list(argv),

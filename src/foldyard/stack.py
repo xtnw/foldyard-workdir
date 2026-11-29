@@ -545,6 +545,16 @@ def _context(
     )
 
     worktree = _active_worktree(wt_root) if worktree is None else worktree
+    if config.machine_concealed() and not config.in_box():
+        from . import worktree_registry
+
+        if worktree or worktree_registry.checkouts(main):
+            _err(
+                "✗ [machine].concealed is main-only: this project has a worktree "
+                f"({worktree or 'a registered one'}), whose git metadata names your computer's "
+                "paths. Remove it or turn concealed off."
+            )
+            raise SystemExit(1)
     # Export the resolved worktree so a shell that `eval`s shellenv — and every `foldyard` it then
     # runs — keys posture on the SAME checkout the stack does (config.active_worktree reads this).
     exported["WORKTREE"] = worktree

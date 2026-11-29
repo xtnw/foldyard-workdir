@@ -140,6 +140,13 @@ KEYS: tuple[Key, ...] = (
     ),
     Key(
         "machine",
+        "concealed",
+        "0.17.0",
+        "the VM mounts your repo at a fixed guest path: your computer's paths never reach the box",
+        on="true",
+    ),
+    Key(
+        "machine",
         "attribution",
         "0.7.0",
         "the proxy's log names the container behind each request",

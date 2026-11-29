@@ -2375,6 +2375,22 @@ def inject_specs() -> list[dict]:
 # ── rootless machine ──────────────────────────────────────────────────────────────────
 
 
+def machine_concealed() -> bool:
+    """``[machine].concealed``: mount the checkout, the worktrees root and foldyard's two
+    directories at fixed guest paths instead of their paths on your computer, so no host path
+    reaches the VM (and the box). Off by default; ``FOLDYARD_CONCEALED=1`` wins. A non-bool in
+    the file is refused — this is a security-shaped switch, not a truthy string."""
+    raw = os.environ.get("FOLDYARD_CONCEALED")
+    if raw is not None:
+        return raw.lower() not in ("", "0", "false", "no", "off")
+    value = _identity_value("machine", "concealed")
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise SystemExit(f"✗ [machine].concealed must be true or false, not {value!r}")
+    return value
+
+
 def worktrees_root(default_base: Path) -> Path:
     """Parent dir holding sibling worktree checkouts (an extra machine mount).
     ``FOLDYARD_WORKTREES_ROOT`` wins, then ``[machine].worktrees_root`` (relative
@@ -2729,6 +2745,13 @@ def box_workdir() -> str:
             "the box (not '/' and no '..')"
         )
     return str(p)
+
+
+def box_workdir_declared() -> bool:
+    """Whether the project wrote ``[box].workdir`` (or set its env override) at all. ``concealed``
+    refuses an explicit ``"host"`` — a concealment that keeps the host path is not one — while the
+    default can still mean "the image's WORKDIR" there."""
+    return bool(os.environ.get("FOLDYARD_BOX_WORKDIR") or "workdir" in _box_table())
 
 
 def box_image() -> dict:

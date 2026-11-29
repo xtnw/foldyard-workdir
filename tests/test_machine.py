@@ -2808,3 +2808,30 @@ def test_to_box_mounted_reads_the_effective_set(lima_env, tmp_path):
     assert machine.to_box_mounted() and machine.from_box_mounted()
     be._mount_set = _want(tmp_path)[:2]
     assert not machine.to_box_mounted() and not machine.from_box_mounted()
+
+
+def test_concealed_changes_every_guest_mount_point(tmp_path, monkeypatch):
+    from foldyard import boxmounts, config, vmpaths
+
+    main = tmp_path / "repo"
+    wt = tmp_path / "repo-worktrees"
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    monkeypatch.setattr(boxmounts, "from_box_dir", lambda: tmp_path / "state" / "from-box")
+    monkeypatch.setattr(boxmounts, "to_box_dir", lambda: tmp_path / "state" / "to-box")
+    got = {str(m.location): m.mount_point for m in machine._volumes(main, wt, "vz")}
+    assert got[str(main)] == vmpaths.CHECKOUT
+    assert got[str(wt)] == vmpaths.WORKTREES
+    assert got[str(tmp_path / "state" / "from-box")] == vmpaths.FROM_BOX
+    assert got[str(tmp_path / "state" / "to-box")] == vmpaths.TO_BOX
+    assert machine.guest_mounts(main, wt) == list(vmpaths.mount_points())
+
+
+def test_concealed_off_keeps_the_host_paths(tmp_path, monkeypatch):
+    from foldyard import boxmounts, config
+
+    main = tmp_path / "repo"
+    monkeypatch.setattr(config, "machine_concealed", lambda: False)
+    monkeypatch.setattr(boxmounts, "from_box_dir", lambda: tmp_path / "state" / "from-box")
+    monkeypatch.setattr(boxmounts, "to_box_dir", lambda: tmp_path / "state" / "to-box")
+    got = {str(m.location): m.mount_point for m in machine._volumes(main, main, "vz")}
+    assert got[str(main)] == str(main)

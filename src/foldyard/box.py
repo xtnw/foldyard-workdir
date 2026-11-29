@@ -65,6 +65,7 @@ from . import (
     mountwrite,
     sandbox,
     stack,
+    vmpaths,
 )
 from .plugins import registry
 from .term import printable
@@ -975,6 +976,26 @@ def _refuse_box_root(root: str, *, box_home: str, claude_home: str) -> str | Non
     return None
 
 
+def _concealed_args(args: list[str], view: vmpaths.View) -> list[str]:
+    """Map the bind sources in a plugin's ``box_args`` through the VM view. Plugins stage their
+    files (the CA, the transcript slot) under the checkout or the from-box on the host; the box's
+    ``-v`` source must be the VM's fixed path, or the host path would name your computer inside
+    the box. Only ``-v`` is emitted by the registry's plugins today; a source outside the four
+    roots is left as it is (a VM path, e.g. the engine socket)."""
+    out: list[str] = []
+    i = 0
+    while i < len(args):
+        if args[i] == "-v" and i + 1 < len(args):
+            spec = args[i + 1]
+            src, sep, rest = spec.partition(":")
+            out += ["-v", f"{view.at(src)}{sep}{rest}"]
+            i += 2
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
 def _image_has_dir(engine: str, img: str, env: dict, path: str) -> bool:
     """Whether the image has directory ``path`` — an explicit ``[box].workdir`` must exist there;
     the image's own WORKDIR was already proven by the probe (it ran ``pwd`` in it)."""
@@ -988,14 +1009,26 @@ def _image_has_dir(engine: str, img: str, env: dict, path: str) -> bool:
 
 
 def _expected_box_root(
-    engine: str, img: str, env: dict, *, checkout: str, worktree: str, image_workdir: str
+    engine: str,
+    img: str,
+    env: dict,
+    *,
+    checkout: str,
+    worktree: str,
+    image_workdir: str,
+    concealed: bool = False,
 ) -> str:
     """Where ``fy box up`` would put this checkout now: the host path for the default (and for a
     worktree box, which keeps the host layout), else the configured absolute path or the image's
-    WORKDIR. ``image_workdir`` is the probe's answer (``""`` when the image declares none)."""
+    WORKDIR. ``image_workdir`` is the probe's answer (``""`` when the image declares none).
+    ``concealed`` needs a generic root even under the default, and falls back to ``/workspace``
+    when the image declares no WORKDIR."""
     if worktree:
         return checkout
     spec = config.box_workdir()
+    generic = image_workdir or "/workspace"
+    if concealed:
+        return spec if spec not in ("host", "image") else generic
     if spec == "host":
         return checkout
     if spec == "image":
@@ -1041,6 +1074,7 @@ def _create_env(
     image_lc_all: str,
     gvisor: bool,
     paths: BoxPaths | None = None,
+    concealed: bool = False,
 ) -> list[str]:
     """The core ``-e`` args `fy box up` creates the box with — the ONE derivation, which the
     already-up drift check (:func:`env_drift`) reads too, so the two cannot disagree. The plugins'
@@ -1097,10 +1131,12 @@ def _create_env(
         "-e",
         f"{config.BAKED_IDENTITY_ENV}={json.dumps(config.worktree_identity(main), sort_keys=True)}",
         # The operator's home, for the in-box `fy verify` mount audit: the box's own HOME is
-        # /root or /home/vscode, not the path a leaked host mount would carry.
-        "-e",
-        f"FY_HOST_HOME={Path.home()}",
+        # /root or /home/vscode, not the path a leaked host mount would carry. Under `concealed`
+        # it is deliberately NOT baked: the box must not learn it, and the in-box audit says its
+        # host-home check is unproven (the host-side `fy verify` still runs the real one).
     ]
+    if not concealed:
+        env_args += ["-e", f"FY_HOST_HOME={Path.home()}"]
     # …and their ports from a [ports] pool (stack.worktree_ports), which no offset gives. Baked
     # with no pool too, each worktree it knows with none: a pool adopted later then gives a
     # worktree added since a port this box can't know, and it refuses that one (stack._pooled)
@@ -1119,6 +1155,8 @@ def _create_env(
         # The layout, not a host path: in-box verbs that need the worktrees root refuse while
         # it is set (they have it mounted only in the host layout).
         env_args += ["-e", f"{config.BOX_LAYOUT_ENV}={config.BOX_LAYOUT_WORKDIR}"]
+    if concealed:
+        env_args += ["-e", "FOLDYARD_CONCEALED=1"]
     env_args += [
         "-e",
         "IN_DEVBOX=1",
@@ -1160,6 +1198,7 @@ _DRIFT_IGNORED = frozenset(
         "COMPOSE_PROJECT_NAME",
         # The layout is create-time: `_warn_box_layout` names a box that predates it.
         config.BOX_LAYOUT_ENV,
+        "FOLDYARD_CONCEALED",
         # The operator's shell at create time (an env override file), not config.
         "FOLDYARD_ENV_OVERRIDE",
         # Your computer's home, for the in-box mount audit — a fact about the host, not config.
@@ -1423,14 +1462,15 @@ def _warn_box_layout(
     layout is create-time (the mount and the baked paths are), so an "already up" after adopting
     ``workdir`` would otherwise leave the box at the old path for good."""
     spec = config.box_workdir()
-    if spec == "host":
+    concealed = vmpaths.wanted()
+    if spec == "host" and not concealed:
         return
     _, baked = checkout_view(engine, box, env, checkout)
     expected = checkout
     if not worktree:
-        if spec == "image":
+        if spec == "image" or (concealed and spec == "host"):
             image_workdir = _probe_image(engine, img, env)[4]
-            expected = image_workdir or checkout
+            expected = (image_workdir or "/workspace") if concealed else (image_workdir or checkout)
         else:
             expected = spec
     if baked != expected:
@@ -2654,6 +2694,23 @@ def _up(
     checkout = env["FOLDYARD_CHECKOUT"]
     here = env.get("HERE") or config.dev_vm_rel()
     worktree = ctx.worktree
+    concealed = vmpaths.wanted()
+    if concealed:
+        if worktree:
+            _err("✗ [machine].concealed is main-only: a worktree's git metadata names absolute")
+            _err("  paths on your computer, which the concealed VM does not mount. Turn it off for")
+            _err("  this project, or work in the main checkout.")
+            return 1
+        if crossmask.registered(main):
+            _err("✗ [machine].concealed is main-only: this project has registered worktrees, whose")
+            _err("  .git metadata names your computer's paths. Remove them (`fy worktree remove`)")
+            _err("  or turn concealed off before `fy box up`.")
+            return 1
+        if config.box_workdir() == "host" and config.box_workdir_declared():
+            _err('✗ [box].workdir = "host" contradicts [machine].concealed: the box would keep')
+            _err('  your computer\'s path. Set `workdir = "image"` (or an absolute path), or turn')
+            _err("  concealed off.")
+            return 1
 
     # The box ALWAYS routes its egress through the host supervisor's always-on proxy (it's where
     # keyless agent-auth injection happens), so make sure that supervisor is up — launch it detached
@@ -2769,9 +2826,24 @@ def _up(
     # checkout would leave git unable to find the main repo's git dir.
     spec = config.box_workdir()
     box_root = _expected_box_root(
-        engine, img, env, checkout=checkout, worktree=worktree, image_workdir=image_workdir
+        engine,
+        img,
+        env,
+        checkout=checkout,
+        worktree=worktree,
+        image_workdir=image_workdir,
+        concealed=concealed,
     )
     paths = BoxPaths(checkout, box_root)
+    if concealed:
+        vmview = vmpaths.View(
+            str(main),
+            str(config.worktrees_root(main)),
+            from_box=str(boxmounts.from_box_dir()),
+            to_box=str(boxmounts.to_box_dir()),
+        )
+    else:
+        vmview = None
     if spec != "host" and worktree:
         print(
             f"  (worktree box: keeping the checkout at {checkout} — a worktree's git metadata "
@@ -2822,7 +2894,8 @@ def _up(
     # within the existing trust tier (ADR-0004: worktrees are your own code at equal trust); posture
     # state stays host-side, so no box gains another worktree's credentials.
     wt_root = config.worktrees_root(main)
-    mounts = ["-v", f"{main}:{paths.at(str(main))}"]
+    source_root = vmview.at(str(main)) if vmview else str(main)
+    mounts = ["-v", f"{source_root}:{paths.at(str(main))}"]
     if not paths.translated:
         if wt_root.is_dir() and not str(wt_root).startswith(f"{main}/"):
             mounts += ["-v", f"{wt_root}:{wt_root}"]
@@ -2836,11 +2909,12 @@ def _up(
     # The to-box (ADR-0033), read-only: what your computer publishes for every box of the project.
     # The `:ro` is defence in depth — the VM's own mount is read-only on the host's side.
     box_dirs: list[str] = []
+    from_vm, to_vm = boxmounts.vm_paths()
     if vm_from_box:  # what the VM shares (verify's exemption), whether or not this box binds a slot
-        box_dirs += ["-e", f"{boxmounts.ENV_FROM_BOX}={boxmounts.from_box_dir()}"]
+        box_dirs += ["-e", f"{boxmounts.ENV_FROM_BOX}={from_vm}"]
     if machine.to_box_mounted():
-        mounts += ["-v", f"{boxmounts.to_box_dir()}:{boxmounts.TO_BOX_IN_BOX}:ro"]
-        box_dirs += ["-e", f"{boxmounts.ENV_TO_BOX}={boxmounts.to_box_dir()}"]
+        mounts += ["-v", f"{to_vm}:{boxmounts.TO_BOX_IN_BOX}:ro"]
+        box_dirs += ["-e", f"{boxmounts.ENV_TO_BOX}={to_vm}"]
 
     # Shadow each in-tree build-artifact dir with a per-box named volume (uid-squash
     # workaround): the volume masks the host bind mount at that subpath.
@@ -2876,6 +2950,8 @@ def _up(
     except SystemExit as e:
         _err(str(e))
         return 1
+    if vmview is not None:
+        plugin_args = _concealed_args(plugin_args, vmview)
 
     # Core box volumes: the engine socket, the shared on-PATH tools prefix (foldyard + consumer
     # [[box.tools]]), and the configured caches. The agent/editor volumes (Claude config/native +
@@ -2908,6 +2984,7 @@ def _up(
         image_lc_all=image_lc_all,
         gvisor=gvisor,
         paths=paths,
+        concealed=concealed,
     )
 
     # Who creates `{project}_default` before the box attaches? Stack-less project → nobody

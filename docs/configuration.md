@@ -317,6 +317,16 @@ disk_gib = 60
   `krunkit` *(experimental)* (libkrun microVM) is never picked automatically: experimental upstream,
   macOS/arm64 only, needs `brew install krunkit`. Env: `MACHINE_VMTYPE`.
 
+- **`concealed`** *(experimental)* — `true` mounts the checkout, the worktrees root (if any) and
+  foldyard's two directories at fixed guest paths under `/var/lib/foldyard/mnt/` instead of at their
+  paths on your computer, and does not bake `FY_HOST_HOME`. Nothing the box can reach then names
+  your directory hierarchy: not `/proc/self/mountinfo`, not the engine's `inspect`, not the VM's own
+  mount table over the socket, not a stack container. Opt-in (default `false`; the old layout is
+  unchanged), main-only (a project with a worktree is refused: git's worktree metadata names
+  absolute host paths), and create-time (`fy machine recreate`). It removes an information channel —
+  see [security.md](./security.md#concealed-vm-paths) for what it does and does not cover. Env:
+  `FOLDYARD_CONCEALED=1`.
+
 - **`runtime`** *(experimental)* — `"gvisor"` runs the box, and every container the box creates,
   under gVisor's userspace kernel (`runsc`) instead of directly on the VM kernel — layer ③ in
   [isolation-layers.md](https://github.com/twistco/foldyard/blob/main/docs/isolation-layers.md). A

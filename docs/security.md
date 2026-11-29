@@ -42,6 +42,35 @@ filesystem, so anything holding its socket could mount `~/.ssh` into a new conta
 limits the socket to "repo + containers", so there is no VM-less backend
 ([ADR-0027](./adrs/0027-always-a-vm-native-backend-retired.md)).
 
+## Concealed VM paths (opt-in)
+
+The boundary above says what a box can **reach**. It says nothing about what the box can **learn**:
+by default the VM mounts your repo at its path on your computer, so the hierarchy
+(`/home/<you>/projects/<repo>`) is visible to anything that can read mounts — `/proc/1/mounts` and
+`/proc/<pid>/mountinfo` in the VM, `podman inspect` (the `-v` sources), the VM's own mount table
+through the engine socket, and every stack container. An intruder who cannot open your files can
+still learn your user name, your project layout and your other checkouts from a path alone, and can
+name a path for a follow-up that depends on one.
+
+`[machine].concealed = true` closes that channel. The same host directories are mounted at fixed
+guest paths (`/var/lib/foldyard/mnt/{repo,worktrees,from-box,to-box}`), every argument that crosses
+into the VM is translated, and the box is not given `FY_HOST_HOME`. What the box can reach is
+unchanged — it still reads the repo, as it must — but nothing it can reach names your computer's
+directories.
+
+It is **opt-in**, `false` by default: without the setting every mount, path and env var is exactly
+as before. It is also **main-only**: git's worktree metadata names absolute host paths, so a project
+with a worktree is refused (turn concealed off, or work in the main checkout), and `fy worktree add`
+is refused while it is on. It applies when the VM is created (`fy machine recreate`).
+
+What it does **not** hide: the repo's own contents (a path in your code, a `.env`, a compose file's
+absolute mount — that is yours to clean), the image's `ENV`/labels, host-side files that were never
+mounted, root-only files in the VM the box cannot read, and state from before the switch (shell
+history, old agent sessions/transcripts, cache metadata) unless you start that state fresh. The
+in-box `fy verify` says its host-home row is **unproven** (there is no home to name); run
+`fy verify` on your computer for the real home check. It is an additional layer, not a replacement
+for the VM boundary.
+
 ## Threat model
 
 ![What a bad package can reach: the same malicious install run in three places. On your laptop it reads your keys and tokens straight away, reaches your other repos and files, can push with your git credentials and sends data anywhere. In a typical dev container on a rootful engine, keys are often within reach and your other files are one escape away. In a sandboxed VM that mounts only the repo, keys and other files aren't there and a push is refused; with the VM firewall on ([machine] firewall = true, Lima backend), traffic leaves only through a logging proxy. The repo itself is reachable everywhere, so keep secrets out of it.](https://github.com/twistco/foldyard/raw/main/docs/assets/foldyard-blast-radius.svg)

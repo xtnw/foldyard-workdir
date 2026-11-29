@@ -57,19 +57,31 @@ def _volumes(main: Path, wt_root: Path, vmtype: str = "") -> list[Mount]:
     — only where ``vmtype`` has a share type that enforces read-only OUTSIDE the guest, which
     :meth:`LimaBackend._set_expr` / :func:`_record_mounts` pin — the to-box, read-only. An
     enforcing to-box or none: one the guest could write would read as tamper-proof."""
-    mounts = [Mount(str(main), str(main)), Mount(str(wt_root), str(wt_root))]
+    from . import vmpaths
+
+    concealed = vmpaths.wanted()
+    mounts = [
+        Mount(str(main), vmpaths.CHECKOUT if concealed else str(main)),
+        Mount(str(wt_root), vmpaths.WORKTREES if concealed else str(wt_root)),
+    ]
     from_box, to_box = str(boxmounts.from_box_dir()), str(boxmounts.to_box_dir())
-    mounts.append(Mount(from_box, from_box))
+    mounts.append(Mount(from_box, vmpaths.FROM_BOX if concealed else from_box))
     if mount_type := boxmounts.mount_type_for(vmtype):
         cache = boxmounts.TO_BOX_9P_CACHE if mount_type == "9p" else ""
-        mounts.append(Mount(to_box, to_box, writable=False, cache=cache))
+        point = vmpaths.TO_BOX if concealed else to_box
+        mounts.append(Mount(to_box, point, writable=False, cache=cache))
     return mounts
 
 
 def guest_mounts(main: Path, wt_root: Path) -> list[str]:
     """The GUEST paths `verify`'s mount audit exempts (by exact mountpoint) when it reads the VM's
     real mount table: the checkout, the worktrees root and — where they exist — foldyard's two
-    directories (:func:`boxmounts.vm_paths`; in the box, the paths `fy box up` baked)."""
+    directories (:func:`boxmounts.vm_paths`; in the box, the paths `fy box up` baked).
+    Under ``concealed`` these are the fixed guest paths, never the host's."""
+    from . import vmpaths
+
+    if vmpaths.wanted():
+        return list(vmpaths.mount_points())
     return [str(main), str(wt_root), *(p for p in boxmounts.vm_paths() if p)]
 
 
@@ -88,14 +100,20 @@ def to_box_unavailable() -> str | None:
 def to_box_mounted() -> bool:
     """Does the VM share the to-box read-only right now (its effective config)? What `fy box up`
     asks before binding it into the box."""
+    from . import vmpaths
+
     to_box = str(boxmounts.to_box_dir())
-    return Mount(to_box, to_box, writable=False) in (BACKEND.mount_set(MACHINE) or [])
+    point = vmpaths.TO_BOX if vmpaths.wanted() else to_box
+    return Mount(to_box, point, writable=False) in (BACKEND.mount_set(MACHINE) or [])
 
 
 def from_box_mounted() -> bool:
     """Does the VM share the from-box? (`fy box up` binds transcripts there only then.)"""
+    from . import vmpaths
+
     from_box = str(boxmounts.from_box_dir())
-    return Mount(from_box, from_box) in (BACKEND.mount_set(MACHINE) or [])
+    point = vmpaths.FROM_BOX if vmpaths.wanted() else from_box
+    return Mount(from_box, point) in (BACKEND.mount_set(MACHINE) or [])
 
 
 def exists() -> bool:
@@ -929,6 +947,35 @@ def _refuse_unusable() -> None:
         raise SystemExit(1)
 
 
+def _refuse_stale_layout(main: Path, wt_root: Path) -> None:
+    """A VM created with the host paths and now asked for ``concealed`` (or the reverse) keeps
+    its old main/worktrees mounts: they are create-time, and the box would bind a fixed guest
+    path that isn't there. Fail before the box, naming the one verb that changes it."""
+    if not exists():
+        return
+    have = BACKEND.mount_set(MACHINE)
+    if have is None:
+        return
+    from . import vmpaths
+
+    if vmpaths.wanted():
+        want_main, want_wt = vmpaths.CHECKOUT, vmpaths.WORKTREES
+        stale = Mount(str(main), want_main) not in have or Mount(str(wt_root), want_wt) not in have
+    else:
+        # Turning it off needs the same recreate; a VM from another clone of the same project
+        # (the host tier) is still left alone, as before.
+        fixed = {vmpaths.CHECKOUT, vmpaths.WORKTREES}
+        mine = {str(main), str(wt_root)}
+        stale = any(m.mount_point in fixed and m.location in mine for m in have)
+    if stale:
+        _err(
+            f"✗ machine '{MACHINE}' was created with different checkout paths "
+            "([machine].concealed changed). Mount points are fixed when the VM is created:"
+        )
+        _err("  `fy machine recreate` (its volumes are rebuilt).")
+        raise SystemExit(1)
+
+
 def ensure(main: Path, wt_root: Path) -> None:
     """Provision the rootless machine (mounts ONLY repo + worktrees root) if absent, start it
     if stopped. No-op inside the box (manages its host VM from outside). A config still naming a
@@ -947,6 +994,7 @@ def ensure(main: Path, wt_root: Path) -> None:
     _refuse_unusable()
     wt_root.mkdir(parents=True, exist_ok=True)
     _check_box_dirs(main, wt_root)
+    _refuse_stale_layout(main, wt_root)
     if not exists():
         _err(f"▶ {BACKEND.name} machine '{MACHINE}' not found — initialising (rootless; mounts")
         _err(f"  ONLY {main} and {wt_root}, and foldyard's to-box + from-box)…")
@@ -958,10 +1006,14 @@ def ensure(main: Path, wt_root: Path) -> None:
                 "plain terminal.)"
             )
             raise SystemExit(1)
-    elif str(wt_root) not in mounts():
-        _err(f"⚠ machine '{MACHINE}' has no '{wt_root}' mount (created before worktree")
-        _err("  support). The main stack still works; worktree stacks need it. To enable")
-        _err("  worktrees, recreate once:  fy machine recreate")
+    else:
+        from . import vmpaths
+
+        want_wt = vmpaths.WORKTREES if vmpaths.wanted() else str(wt_root)
+        if want_wt not in mounts():
+            _err(f"⚠ machine '{MACHINE}' has no '{want_wt}' mount (created before worktree")
+            _err("  support). The main stack still works; worktree stacks need it. To enable")
+            _err("  worktrees, recreate once:  fy machine recreate")
     # The mount set and the boot provisioning (the sudo grant + the wall) are recorded BEFORE the
     # VM boots — Lima applies both at start — and a running VM with either stale is refused here.
     _record_mounts(main, wt_root)

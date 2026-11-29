@@ -2282,3 +2282,10 @@ def test_add_reviews_a_config_main_adopted_before_it_had_to_parse(fake_main, mon
     err = capsys.readouterr().err
     assert "doesn't parse" in err
     assert "couldn't offer" not in err
+
+
+def test_worktree_add_is_refused_while_concealed(monkeypatch, capsys):
+    # A new worktree's git metadata names absolute host paths; a concealed VM does not mount them.
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    assert worktree.add("feat") == 1
+    assert "main-only" in capsys.readouterr().err

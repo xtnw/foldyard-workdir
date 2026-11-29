@@ -192,6 +192,11 @@ in the one VM and the one project: its name, state and VM are main's, whatever i
 `fy worktree add` makes one with no stack of its own: see
 [worktrees a box makes](#worktrees-a-box-makes).
 
+`[machine].concealed` is **main-only**: a worktree's `.git` file names an absolute path on your
+computer, which the concealed VM does not mount, so a project with a worktree is refused there and
+`fy worktree add` is refused while it is on. Turn concealed off, or work in the main checkout
+([configuration](./configuration.md#machine)).
+
 A worktree made with plain `git worktree add` outside the worktrees root isn't an fy worktree, and
 neither is one Claude Code makes under `.claude/worktrees/`. You can go on using one with git, but
 fy doesn't act in it: on your computer every `fy` project verb run there refuses and names your main

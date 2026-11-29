@@ -1834,3 +1834,23 @@ def test_no_push_url_leaves_it_unproven(secure_engine, monkeypatch, tmp_path, ca
     results["push_url_rc"], results["push_url"] = 2, ""
     assert verify.verify() == 1
     assert "UNPROVEN" in capsys.readouterr().out
+
+
+def test_a_concealed_box_has_no_host_home_to_name(monkeypatch):
+    # The box must not learn the home, so the in-box audit says its home row is unproven; the
+    # fixed foreign mounts are still matched.
+    monkeypatch.setenv("IN_DEVBOX", "1")
+    monkeypatch.setenv("FOLDYARD_CONCEALED", "1")
+    monkeypatch.delenv("FY_HOST_HOME", raising=False)
+    monkeypatch.setattr(verify.config, "in_box", lambda: True)
+    assert verify._host_home() is None
+    assert not verify._host_paths().search("x /home/operator/repo type virtiofs")
+    assert verify._host_paths().search("x /Users/someone type 9p")
+
+
+def test_a_host_box_still_uses_the_real_home(monkeypatch):
+    monkeypatch.setenv("IN_DEVBOX", "1")
+    monkeypatch.setenv("FOLDYARD_CONCEALED", "1")
+    monkeypatch.delenv("FY_HOST_HOME", raising=False)
+    monkeypatch.setattr(verify.config, "in_box", lambda: False)
+    assert verify._host_home() == str(pathlib.Path.home())

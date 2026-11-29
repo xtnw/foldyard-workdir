@@ -51,6 +51,22 @@ class Feature:
 
 REGISTER: tuple[Feature, ...] = (
     Feature(
+        key="machine.concealed",
+        value="true",
+        reader="machine_concealed",
+        kinds=(MAY_CHANGE, UNPROVEN),
+        unproven=(
+            "the fixed guest paths are host-tier: no maintainer has run a main-only project under "
+            "them day to day yet, and the VM's own journal/cloud-init logs are only audited "
+            "best-effort. Worktrees are refused, so a project that uses them cannot try it"
+        ),
+        graduates_when=(
+            "a maintainer has run a main-only project under it for a month, the host-tier leak "
+            "audit passes on both Lima share types, and worktrees have their own answer"
+        ),
+        doc_mark="- **`concealed`** *(experimental)*",
+    ),
+    Feature(
         key="machine.runtime",
         value="gvisor",
         reader="machine_runtime",

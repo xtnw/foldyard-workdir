@@ -1419,6 +1419,10 @@ def add(
         from . import boxworktree
 
         return boxworktree.add(name, branch, base, box_up=box_up)
+    if config.machine_concealed():
+        _err("✗ [machine].concealed is main-only: a new worktree's git metadata would name your")
+        _err("  computer's paths, which the concealed VM does not mount. Turn concealed off first.")
+        return 1
     if refuse_name(name, branch):
         return 1
     main = stack.main_repo()

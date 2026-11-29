@@ -4579,3 +4579,70 @@ def test_exec_uses_the_boxes_checkout(fake):
     assert box.main("exec", ["pnpm lint"]) == 0
     ex = _find(fake["calls"], has=["exec", "-w", "tangible-podman-devbox", "bash", "-lc"])[0]
     assert ex[ex.index("-w") + 1] == "/workspace"
+
+
+# ── [machine].concealed ───────────────────────────────────────────────────────────────
+
+
+def test_concealed_mounts_at_fixed_guest_paths(fake, monkeypatch):
+    from foldyard import vmpaths
+
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    fake["state"]["image_workdir"] = "/workspace"
+    main = str(fake["main"])
+    assert box.main("up") == 0
+    run = _find(fake["calls"], has=["run", "-d", "sleep"])[0]
+    assert run[run.index("-w") + 1] == "/workspace"
+    # The checkout's SOURCE is the VM's fixed path, not our computer's.
+    assert f"{vmpaths.CHECKOUT}:/workspace" in run
+    assert not any(a.startswith(f"{main}:") for a in run)
+    # A plugin's staged file (the transcript slot) is translated too.
+    assert not any(a.startswith(f"{main}/") and ":" in a for a in run)
+    assert any(a.startswith(f"{vmpaths.CHECKOUT}/dev-stack/.devbox-claude") for a in run)
+    env = [run[i + 1] for i, t in enumerate(run) if t == "-e"]
+    assert "FOLDYARD_CONCEALED=1" in env
+    assert "FOLDYARD_CHECKOUT=/workspace" in env
+    assert not any(e.startswith("FY_HOST_HOME=") for e in env)
+
+
+def test_concealed_refuses_a_worktree(fake, monkeypatch, capsys):
+    fake["ctx"].worktree = "feat"
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    assert box.main("up") == 1
+    assert "main-only" in capsys.readouterr().err
+
+
+def test_concealed_refuses_registered_worktrees(fake, monkeypatch, capsys):
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    monkeypatch.setattr(box.crossmask, "registered", lambda main: {"feat": fake["main"]})
+    assert box.main("up") == 1
+    assert "registered worktrees" in capsys.readouterr().err
+
+
+def test_concealed_refuses_an_explicit_host_workdir(fake, monkeypatch, capsys):
+    monkeypatch.setattr(config, "machine_concealed", lambda: True)
+    monkeypatch.setenv("FOLDYARD_BOX_WORKDIR", "host")
+    assert box.main("up") == 1
+    assert "contradicts" in capsys.readouterr().err
+
+
+def test_concealed_translates_plugin_bind_sources(tmp_path):
+    from foldyard import vmpaths
+
+    view = vmpaths.View(tmp_path / "repo", tmp_path / "wt")
+    args = [
+        "-v",
+        f"{tmp_path}/repo/dev/.devbox-ca/ca.pem:/etc/dev-proxy-ca.pem:ro",
+        "-v",
+        "devbox_claude_home:/home/vscode/.claude",
+        "-e",
+        "A=B",
+    ]
+    assert box._concealed_args(args, view) == [
+        "-v",
+        f"{vmpaths.CHECKOUT}/dev/.devbox-ca/ca.pem:/etc/dev-proxy-ca.pem:ro",
+        "-v",
+        "devbox_claude_home:/home/vscode/.claude",
+        "-e",
+        "A=B",
+    ]

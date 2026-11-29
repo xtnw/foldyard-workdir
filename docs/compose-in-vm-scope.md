@@ -76,7 +76,9 @@ up while moving the others, which is the argument for a boundary over a list of 
   environment except what podman itself needs (`XDG_RUNTIME_DIR` and the like).
 - **The paths.** The checkout and its worktrees are mounted at the same path in the guest, and the
   posture overlays live in the checkout, so every `-f` resolves the same way. The build log stays
-  host-side, written from the streamed output as today.
+  host-side, written from the streamed output as today. With `[machine].concealed` the guest paths
+  are fixed (`/var/lib/foldyard/mnt/…`) and the request is translated before it is sent
+  ([ADR-0039](./adrs/0039-concealed-vm-paths.md)).
 - **What the host keeps.** Engine selection, the adopt gate, the build gate (its per-build secret,
   the grant prompts, reading the proxy log), computing the env, deciding from the answers, and
   engine calls that parse no compose file (`ps`, `inspect`, `image inspect`).

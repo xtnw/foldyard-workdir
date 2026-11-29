@@ -78,22 +78,33 @@ def _mountpoint(line: str) -> str:
     return _MOUNT_ESCAPE.sub(lambda m: chr(int(m.group(1), 8)), fields[1])
 
 
-def _host_home() -> str:
+def _host_home() -> str | None:
     """The OPERATOR's home — the identity the leak pattern looks for. In-box ``Path.home()`` is
     the box user's (``/root``, ``/home/vscode``), which on a Linux host is not the home a leaked
     mount would carry (``/home/<user>``; a macOS home is caught by ``/Users`` regardless), so
     ``fy box up`` bakes the host's as ``FY_HOST_HOME`` and an in-box audit judges by that. A box
-    from before the bake falls back to the process's own."""
-    return os.environ.get("FY_HOST_HOME") or str(Path.home())
+    from before the bake falls back to the process's own; a ``concealed`` box deliberately bakes
+    neither, so its in-box home check is unproven (and says so) — the host-side audit still uses
+    the real home."""
+    home = os.environ.get("FY_HOST_HOME")
+    if home:
+        return home
+    if config.in_box() and os.environ.get("FOLDYARD_CONCEALED") == "1":
+        return None
+    return str(Path.home())
 
 
 def _host_paths() -> re.Pattern[str]:
     """The leak pattern for THIS host. The host's own home is matched exactly — followed by a
     separator, whitespace or end — so a guest home that merely shares its prefix does not trip
     it: Lima names the guest user ``<user>.linux``, so ``/home/dain`` must not match
-    ``/home/dain.linux``."""
-    home = re.escape(_host_home())
-    return re.compile("|".join((rf"{home}(?=/|\s|$)", *(re.escape(m) for m in _FOREIGN_MOUNTS))))
+    ``/home/dain.linux``. A concealed box has no host home to name: only the fixed foreign
+    mounts are left, and the audit's home row is reported unproven."""
+    home = _host_home()
+    patterns = [re.escape(m) for m in _FOREIGN_MOUNTS]
+    if home is not None:
+        patterns.insert(0, rf"{re.escape(home)}(?=/|\s|$)")
+    return re.compile("|".join(patterns))
 
 
 class _Report:
@@ -267,6 +278,11 @@ def _vm_boundary(
 ) -> None:
     socket = env.get("CONTAINER_HOST") or env.get("DOCKER_HOST", "")
     print(f"▶ VM boundary (engine: {engine}, over the socket: {socket})")
+    if _host_home() is None:
+        rep.warn(
+            "host-home leak check UNPROVEN in this box: concealed does not bake FY_HOST_HOME; "
+            "run `fy verify` on your computer for the real home"
+        )
 
     if _rootless(engine, env):
         rep.ok("engine is rootless")
@@ -339,7 +355,12 @@ def _vm_boundary(
         if (mnt := _mountpoint(ln)) not in exempt and _host_paths().search(mnt)
     ]
     if not host:
-        rep.ok("VM mount table (PID 1's namespace) free of host home/paths beyond the repo mounts")
+        if _host_home() is None:
+            rep.ok("VM mount table free of the fixed foreign paths (host home not named here)")
+        else:
+            rep.ok(
+                "VM mount table (PID 1's namespace) free of host home/paths beyond the repo mounts"
+            )
     else:
         rep.bad(f"VM exposes host paths: {host[0]}{_predates_box_dirs_hint(host)}")
     if to_box:

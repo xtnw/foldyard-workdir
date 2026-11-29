@@ -1,7 +1,7 @@
 # ADR-0038 — The box's checkout can live at the image's WORKDIR
 
-- **Status:** Accepted (2026-11-29) — implemented (`config.box_workdir`, `box._up`, the
-  `workdir` key). Opt-in; the default is the host layout
+- **Status:** Accepted (2026-11-29) — implemented (`config.box_workdir`, `box._up`, the `workdir`
+  key). Opt-in; the default is the host layout
 - **Sources:** [ADR-0014](./0014-consumer-supplied-box-image.md) (the image contract),
   [ADR-0004](./0004-one-machine-worktrees-as-compose-projects.md) and
   [ADR-0033](./0033-a-to-box-and-a-from-box-beside-the-checkout.md) (the same-path invariant),
@@ -9,17 +9,17 @@
 
 ## Context
 
-A devcontainer-style image says where its project belongs: `WORKDIR /workspace` is the
-directory the image's own tooling, caches and shell expect. foldyard mounts the checkout at its
-path on your computer and creates the box with `podman run -w <that path>`, so the image's
-`WORKDIR` is never used. A shell starts at `/home/<you>/projects/<repo>`, the tools that were
-configured for `/workspace` look at an empty directory, and — the reason this ADR exists — the
-box's working directory and mount names carry your computer's directory hierarchy.
+A devcontainer-style image says where its project belongs: `WORKDIR /workspace` is the directory the
+image's own tooling, caches and shell expect. foldyard mounts the checkout at its path on your
+computer and creates the box with `podman run -w <that path>`, so the image's `WORKDIR` is never
+used. A shell starts at `/home/<you>/projects/<repo>`, the tools that were configured for
+`/workspace` look at an empty directory, and — the reason this ADR exists — the box's working
+directory and mount names carry your computer's directory hierarchy.
 
 The same-path invariant is load-bearing: `FOLDYARD_CHECKOUT`, the box's git shim and hooks,
-`fy box exec`, agents, VS Code's folder, the warmup/doctor/bootstrap scripts and the transcript
-bind all use the checkout path. Moving only `-w` would leave every one of them pointing at a
-directory the box does not mount.
+`fy box exec`, agents, VS Code's folder, the warmup/doctor/bootstrap scripts and the transcript bind
+all use the checkout path. Moving only `-w` would leave every one of them pointing at a directory
+the box does not mount.
 
 ## Decision
 
@@ -28,16 +28,16 @@ directory the box does not mount.
 
 - `"host"` — the checkout at its path on your computer. The default.
 - `"image"` — the image's effective `WORKDIR`, read by the existing image probe (`pwd -P` inside a
-  throwaway container, so the path is proven to exist). An image with no `WORKDIR` (or `/`)
-  falls back to `"host"`.
+  throwaway container, so the path is proven to exist). An image with no `WORKDIR` (or `/`) falls
+  back to `"host"`.
 - an absolute path — mount the checkout there, for images that declare none.
 
 One value object (`BoxPaths`) carries the host and box names; every box-side path is derived from
-it: the bind destination, `-w`, the shadow volumes, `FOLDYARD_CHECKOUT`,
-`FOLDYARD_ENV_OVERRIDE`, the bootstrap, warmup, doctor, git-hooks and staged-wheel paths. Host-side
-operations (CA/wheel staging, transcript sources, build contexts, git) keep the host path. A
-running box is read through its baked `FOLDYARD_CHECKOUT`, so boxes created before this ADR keep
-working; a box whose layout no longer matches says so and asks for `fy box recreate`.
+it: the bind destination, `-w`, the shadow volumes, `FOLDYARD_CHECKOUT`, `FOLDYARD_ENV_OVERRIDE`,
+the bootstrap, warmup, doctor, git-hooks and staged-wheel paths. Host-side operations (CA/wheel
+staging, transcript sources, build contexts, git) keep the host path. A running box is read through
+its baked `FOLDYARD_CHECKOUT`, so boxes created before this ADR keep working; a box whose layout no
+longer matches says so and asks for `fy box recreate`.
 
 A mount at the image's path replaces whatever the image had there, so a path that is a system root
 or that covers/sits inside one of foldyard's own mounts (the box HOME's volumes, `/opt/fy-tools`,
@@ -48,8 +48,8 @@ absolute paths on your computer; a worktree box therefore keeps the host layout.
 image `WORKDIR` mounts no worktrees root and no crossmask — each sibling has its own box — and
 `fy worktree add|remove` in it is refused with the reason. The box's own checkout still works.
 
-**This is not a concealment feature.** `FY_HOST_HOME` and every other host-path hint stay exactly
-as they are; whether a box should see no host paths at all is a separate, opt-in machine decision
+**This is not a concealment feature.** `FY_HOST_HOME` and every other host-path hint stay exactly as
+they are; whether a box should see no host paths at all is a separate, opt-in machine decision
 (ADR-0039).
 
 ## Consequences

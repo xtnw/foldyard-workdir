@@ -92,6 +92,11 @@ tree edit is inert until adopted. Two rules follow when you touch this area:
   host-side work keeps the host path, and a running box is read through its baked
   `FOLDYARD_CHECKOUT` ([ADR-0038](../adrs/0038-the-box-checkout-at-the-images-workdir.md)). The
   default is the host path, and worktree boxes keep it.
+- **The same-path invariant has one opt-in exception.** `[machine].concealed = true` mounts the same
+  host directories at `/var/lib/foldyard/mnt/…`; every argument that crosses into the VM (compose
+  requests, build contexts, box `-v` sources, baked env) goes through `vmpaths.View`, and the box
+  uses `box.BoxPaths`. Worktrees are refused (git's metadata is absolute) and the default is
+  unchanged ([ADR-0039](../adrs/0039-concealed-vm-paths.md)).
 - **Box creation (`fy box up`/`build`) can't run in-box** — it would recreate the running box.
   `box.py` is golden-tested for command shape; exercise real `up`/`build` on a host or the nested
   rig.
